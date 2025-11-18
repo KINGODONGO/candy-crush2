@@ -1,0 +1,483 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Sweet Swap — Single File Match-3 Demo</title>
+<style>
+  :root{
+    --bg:#1f1b2e;
+    --panel:#2b2840;
+    --accent:#ff7aa2;
+    --tile-size:64px;
+  }
+  html,body{height:100%; margin:0; font-family:Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;}
+  body{
+    background: radial-gradient(1200px 600px at 10% 10%, rgba(255,122,162,0.06), transparent 10%),
+                radial-gradient(800px 400px at 90% 90%, rgba(142,103,255,0.05), transparent 10%),
+                var(--bg);
+    color:#f6f6fb;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:24px;
+  }
+  .container{
+    width: calc(var(--tile-size) * 8 + 32px);
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.06));
+    border-radius:14px;
+    padding:16px;
+    box-shadow: 0 12px 40px rgba(0,0,0,0.5);
+  }
+  header{
+    display:flex;
+    justify-content:space-between;
+    align-items:center;
+    gap:12px;
+    margin-bottom:12px;
+  }
+  h1{font-size:18px; margin:0; letter-spacing:0.6px;}
+  .scoreboard{
+    text-align:right;
+    font-size:14px;
+    color:#dfe6ff;
+  }
+  .scoreboard .val{font-weight:700; font-size:20px; display:block;}
+  .board-wrap{
+    display:flex;
+    gap:12px;
+  }
+  .board{
+    width: calc(var(--tile-size) * 8);
+    height: calc(var(--tile-size) * 8);
+    background: linear-gradient(180deg, rgba(255,255,255,0.02), rgba(0,0,0,0.02));
+    border-radius:10px;
+    padding:6px;
+    box-sizing:border-box;
+    display:grid;
+    grid-template-columns: repeat(8, 1fr);
+    grid-auto-rows: var(--tile-size);
+    gap:6px;
+    position:relative;
+    user-select:none;
+    touch-action: none;
+  }
+  .tile{
+    width:100%;
+    height:100%;
+    border-radius:8px;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    font-weight:700;
+    font-size:20px;
+    color:rgba(0,0,0,0.65);
+    transition: transform 160ms ease, opacity 220ms ease;
+    box-shadow: 0 6px 10px rgba(0,0,0,0.25), inset 0 -6px 12px rgba(255,255,255,0.04);
+    cursor:grab;
+  }
+  .tile:active{cursor:grabbing;}
+  .tile.candy-0{background:linear-gradient(180deg,#ffb3c9,#ff7aa2);}
+  .tile.candy-1{background:linear-gradient(180deg,#ffd89e,#ffb86b);}
+  .tile.candy-2{background:linear-gradient(180deg,#bfe9ff,#7fd3ff);}
+  .tile.candy-3{background:linear-gradient(180deg,#d3b8ff,#a27bff);}
+  .tile.candy-4{background:linear-gradient(180deg,#b8ffcc,#73e6a2);}
+  .tile.candy-5{background:linear-gradient(180deg,#ffe3f3,#ffb6ea);}
+  .tile.removing{
+    transform: scale(0.2) rotate(20deg);
+    opacity:0;
+  }
+  .controls{
+    width:200px;
+    display:flex;
+    flex-direction:column;
+    gap:8px;
+    align-items:center;
+    justify-content:flex-start;
+  }
+  button{
+    background:linear-gradient(180deg,#3a2e5a,#2a213e);
+    border:1px solid rgba(255,255,255,0.03);
+    color:#fff;
+    padding:8px 12px;
+    border-radius:10px;
+    box-shadow: 0 8px 18px rgba(0,0,0,0.45);
+    cursor:pointer;
+    font-weight:600;
+  }
+  small{color:#aeb6d6}
+  .hint{font-size:12px; color:#d6d7ff; opacity:0.9; margin-top:6px;}
+  @media (max-width:720px){
+    .container{transform:scale(0.9)}
+  }
+</style>
+</head>
+<body>
+  <div class="container" role="application" aria-label="Sweet Swap match 3 demo">
+    <header>
+      <h1>Sweet Swap</h1>
+      <div class="scoreboard" aria-live="polite">
+        Score <span class="val" id="score">0</span>
+        <small id="moves">Moves: 0</small>
+      </div>
+    </header>
+
+    <div class="board-wrap">
+      <div class="board" id="board" tabindex="0" aria-label="Game board"></div>
+
+      <div class="controls" aria-hidden="false">
+        <button id="reshuffle">Reshuffle</button>
+        <button id="newgame">New Game</button>
+        <div class="hint">Swap adjacent tiles to make 3 or more in a row.</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+/*
+  Single-file Match-3 demo.
+  - Grid: 8 x 8
+  - Candies: 6 color types
+  - Swap adjacent, if swap yields match it's committed, otherwise reversed
+  - Matches >=3 removed, tiles fall, refill, scoring implemented
+  - Works with mouse and touch
+*/
+
+// CONFIG
+const COLS = 8;
+const ROWS = 8;
+const TYPES = 6; // candy types (0..TYPES-1)
+const TILE_SIZE = 64; // used for simple calculations (not strictly required)
+const boardEl = document.getElementById('board');
+const scoreEl = document.getElementById('score');
+const movesEl = document.getElementById('moves');
+
+let grid = []; // flattened array row-major length ROWS*COLS, each cell has {type, id}
+let score = 0;
+let moves = 0;
+let isAnimating = false;
+
+// Helpers
+const idx = (r,c) => r*COLS + c;
+const rc = i => [Math.floor(i/COLS), i%COLS];
+
+function randType(){ return Math.floor(Math.random()*TYPES); }
+
+// Initialize DOM board
+function createTileDOM(i, type){
+  const tile = document.createElement('div');
+  tile.className = 'tile candy-' + type;
+  tile.dataset.index = i;
+  tile.dataset.type = type;
+  tile.setAttribute('role','button');
+  tile.setAttribute('aria-label','Candy');
+  tile.style.transition = ''; // default
+  return tile;
+}
+
+function renderGrid(){
+  boardEl.innerHTML = '';
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      const i = idx(r,c);
+      const t = grid[i];
+      const tile = createTileDOM(i, t.type);
+      boardEl.appendChild(tile);
+    }
+  }
+}
+
+// Build initial grid ensuring no immediate matches
+function generateGrid(){
+  grid = new Array(ROWS*COLS);
+  for(let r=0;r<ROWS;r++){
+    for(let c=0;c<COLS;c++){
+      let t;
+      do {
+        t = randType();
+      } while(createsMatchOnPlace(r,c,t));
+      grid[idx(r,c)] = {type:t};
+    }
+  }
+  score = 0; moves = 0;
+  updateScore();
+  renderGrid();
+}
+
+// Check if placing a type at r,c creates immediate match (used to avoid trivial matches on generate)
+function createsMatchOnPlace(r,c,t){
+  // horizontal check left
+  if(c>=2 && grid[idx(r,c-1)] && grid[idx(r,c-2)]) {
+    if(grid[idx(r,c-1)].type === t && grid[idx(r,c-2)].type === t) return true;
+  }
+  // vertical
+  if(r>=2 && grid[idx(r-1,c)] && grid[idx(r-2,c)]) {
+    if(grid[idx(r-1,c)].type === t && grid[idx(r-2,c)].type === t) return true;
+  }
+  return false;
+}
+
+// Find matches: returns array of arrays of indices to remove
+function findAllMatches(){
+  const matches = [];
+  const visited = new Set();
+
+  // Rows
+  for(let r=0;r<ROWS;r++){
+    let runType = null, runStart = 0, runLen = 0;
+    for(let c=0;c<=COLS;c++){
+      const cell = (c<COLS)? grid[idx(r,c)] : null;
+      const t = cell ? cell.type : null;
+      if(t === runType){
+        runLen++;
+      } else {
+        if(runLen >= 3){
+          const group = [];
+          for(let k=0;k<runLen;k++) group.push(idx(r, runStart+k));
+          matches.push(group);
+        }
+        runType = t;
+        runStart = c;
+        runLen = (t===null)?0:1;
+      }
+    }
+  }
+
+  // Cols
+  for(let c=0;c<COLS;c++){
+    let runType = null, runStart = 0, runLen = 0;
+    for(let r=0;r<=ROWS;r++){
+      const cell = (r<ROWS)? grid[idx(r,c)] : null;
+      const t = cell ? cell.type : null;
+      if(t === runType){
+        runLen++;
+      } else {
+        if(runLen >= 3){
+          const group = [];
+          for(let k=0;k<runLen;k++) group.push(idx(runStart+k, c));
+          matches.push(group);
+        }
+        runType = t;
+        runStart = r;
+        runLen = (t===null)?0:1;
+      }
+    }
+  }
+
+  return matches;
+}
+
+// Remove matched indices (array of indices). Returns total removed
+function removeMatches(groups){
+  const removeSet = new Set();
+  for(const g of groups){
+    for(const i of g) removeSet.add(i);
+  }
+  // Mark removed
+  for(const i of removeSet){
+    grid[i] = null;
+    const tile = boardEl.querySelector(`.tile[data-index="${i}"]`);
+    if(tile){
+      tile.classList.add('removing');
+      tile.style.pointerEvents = 'none';
+    }
+  }
+  return removeSet.size;
+}
+
+// Let tiles fall down and refill top with new candies. Returns Promise that resolves when DOM updated
+function settleAndRefill(){
+  return new Promise((resolve)=>{
+    // For each column, build new column array bottom-up
+    for(let c=0;c<COLS;c++){
+      const col = [];
+      for(let r=ROWS-1;r>=0;r--){
+        const i = idx(r,c);
+        if(grid[i] !== null && grid[i] !== undefined){
+          col.push(grid[i].type);
+        }
+      }
+      // How many new needed:
+      const needed = ROWS - col.length;
+      for(let n=0;n<needed;n++) col.push(randType());
+      // Write back bottom-up
+      for(let r=ROWS-1, k=0;r>=0;r--,k++){
+        grid[idx(r,c)] = {type: col[k]};
+      }
+    }
+
+    // Re-render with small delay to allow remove animation to run
+    setTimeout(()=>{
+      renderGrid();
+      resolve();
+    }, 220);
+  });
+}
+
+// Swap two indices in grid and DOM; optionally animate swap
+function swapIndices(i1, i2){
+  const t1 = grid[i1], t2 = grid[i2];
+  [grid[i1], grid[i2]] = [t2, t1];
+  moves++;
+  movesEl.textContent = 'Moves: ' + moves;
+  renderGrid();
+}
+
+// Validate adjacency
+function adjacent(i1,i2){
+  const [r1,c1] = rc(i1);
+  const [r2,c2] = rc(i2);
+  const dr = Math.abs(r1-r2), dc = Math.abs(c1-c2);
+  return (dr+dc) === 1;
+}
+
+// Attempt swap with match check; returns Promise that resolves to true if swap committed
+async function attemptSwap(i1,i2){
+  if(isAnimating) return false;
+  if(!adjacent(i1,i2)) return false;
+  isAnimating = true;
+  swapIndices(i1,i2);
+  // check for any match
+  const groups = findAllMatches();
+  if(groups.length === 0){
+    // reverse swap after tiny delay so player sees it
+    await new Promise(r => setTimeout(r, 180));
+    swapIndices(i1,i2);
+    isAnimating = false;
+    return false;
+  } else {
+    // commit: remove, score, settle and possibly chain
+    await handleMatchesAndChains();
+    isAnimating = false;
+    return true;
+  }
+}
+
+// Handle matches, chains until none remain
+async function handleMatchesAndChains(){
+  let chain = 0, removedTotal = 0;
+  while(true){
+    const groups = findAllMatches();
+    if(groups.length === 0) break;
+    chain++;
+    const removed = removeMatches(groups);
+    removedTotal += removed;
+    // scoring: base per tile, extra for chain
+    score += removed * 10 * chain;
+    updateScore();
+    // Wait for removal animation + settle/refill
+    await settleAndRefill();
+    // small pause to show chain
+    await new Promise(r => setTimeout(r, 140));
+  }
+  return removedTotal;
+}
+
+function updateScore(){
+  scoreEl.textContent = score;
+  movesEl.textContent = 'Moves: ' + moves;
+}
+
+// UI interactions (mouse & touch)
+let dragStartIndex = null;
+let pointerDown = false;
+
+boardEl.addEventListener('pointerdown', (ev)=>{
+  if(isAnimating) return;
+  const target = ev.target.closest('.tile');
+  if(!target) return;
+  pointerDown = true;
+  dragStartIndex = Number(target.dataset.index);
+  boardEl.setPointerCapture(ev.pointerId);
+});
+
+boardEl.addEventListener('pointerup', async (ev)=>{
+  if(!pointerDown) return;
+  pointerDown = false;
+  const target = ev.target.closest('.tile');
+  if(!target){
+    dragStartIndex = null;
+    return;
+  }
+  const endIndex = Number(target.dataset.index);
+  if(dragStartIndex === null) return;
+  if(endIndex === dragStartIndex){
+    // maybe a tap -> do nothing
+    dragStartIndex = null;
+    return;
+  }
+  await attemptSwap(dragStartIndex, endIndex);
+  dragStartIndex = null;
+});
+
+boardEl.addEventListener('pointercancel', ()=>{ pointerDown=false; dragStartIndex=null; });
+
+// For touch-friendly dragging: allow swiping direction from start tile based on pointermove
+boardEl.addEventListener('pointermove', (ev)=>{
+  if(!pointerDown || dragStartIndex===null) return;
+  const rect = boardEl.getBoundingClientRect();
+  const x = ev.clientX - rect.left;
+  const y = ev.clientY - rect.top;
+  const col = Math.floor(x / (rect.width / COLS));
+  const row = Math.floor(y / (rect.height / ROWS));
+  if(row<0 || row>=ROWS || col<0 || col>=COLS) return;
+  const overIndex = idx(row,col);
+  if(overIndex !== dragStartIndex && adjacent(overIndex, dragStartIndex)){
+    // immediately attempt swap and release capture to avoid multiple triggers
+    pointerDown = false;
+    attemptSwap(dragStartIndex, overIndex);
+    dragStartIndex = null;
+  }
+});
+
+// Buttons
+document.getElementById('reshuffle').addEventListener('click', ()=>{
+  // simple reshuffle: randomly change types but keep grid size
+  for(let i=0;i<grid.length;i++) grid[i].type = randType();
+  // ensure no initial matches
+  // naive: regenerate fully
+  generateGrid();
+});
+
+document.getElementById('newgame').addEventListener('click', ()=>{
+  generateGrid();
+});
+
+// Keyboard for accessibility: arrow keys move focus and swap with arrow neighbors
+let focusedIndex = 0;
+boardEl.addEventListener('keydown', async (ev)=>{
+  const key = ev.key;
+  if(['ArrowUp','ArrowDown','ArrowLeft','ArrowRight',' '].includes(key)){
+    ev.preventDefault();
+  }
+  let [r,c] = rc(focusedIndex);
+  if(key === 'ArrowUp') r = Math.max(0, r-1);
+  if(key === 'ArrowDown') r = Math.min(ROWS-1, r+1);
+  if(key === 'ArrowLeft') c = Math.max(0, c-1);
+  if(key === 'ArrowRight') c = Math.min(COLS-1, c+1);
+  const newIndex = idx(r,c);
+  // set a visual focus by adding a CSS outline (temporary)
+  const prev = boardEl.querySelector('.tile[data-index="'+focusedIndex+'"]');
+  if(prev) prev.style.outline = '';
+  focusedIndex = newIndex;
+  const cur = boardEl.querySelector('.tile[data-index="'+focusedIndex+'"]');
+  if(cur){
+    cur.style.outline = '3px solid rgba(255,255,255,0.08)';
+    cur.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
+  if(key === ' '){
+    // try swap with neighbor to right (example) or nothing — alternate behavior could be implemented
+  }
+});
+
+// Small utility to ensure board has no matches after shuffle
+function hasAnyMatches(){
+  return findAllMatches().length > 0;
+}
+
+// Kick off
+generateGrid();
+
+</script>
+</body>
+</html>
